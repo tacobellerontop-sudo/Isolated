@@ -723,24 +723,8 @@ Run-Sandboxed @("box", "delete", "SmokeNpm") | Out-Null
 & $Exe box install --profile compatible --accept-weaker --box SmokeClaude --command "irm https://claude.ai/install.ps1 | iex" 2>&1 | ForEach-Object { Write-Host "    claude: $_" }
 $t = Get-Content (Join-Path $boxesDir "SmokeClaude.toml") -Raw -ErrorAction SilentlyContinue
 Write-Host $t
-if ("$t" -match "claude\.exe") { Write-Host "PASS  Claude Code's PowerShell installer works in a container" } else { Write-Host "INFO  Claude Code's PowerShell installer: no claude.exe kept" }
+Check "Claude Code's PowerShell installer keeps claude.exe in the container" ("$t" -match "\.local\\bin\\claude\.exe")
 Check "the PowerShell installer installed nothing on the PC" (-not (Test-Path (Join-Path $env:USERPROFILE ".local\bin\claude.exe")))
-if ("$t" -match "path = '(.+?\\Home)\\") {
-    $claudeHome = $Matches[1]
-    Write-Host "    claude home files:"
-    Get-ChildItem $claudeHome -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer -and $_.FullName -notmatch "\\AppData\\" } | ForEach-Object { Write-Host "      $($_.FullName.Substring($claudeHome.Length)) $($_.Length)" }
-    $dl = Get-ChildItem (Join-Path $claudeHome ".claude\downloads") -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($dl) {
-        & $Exe box install --box SmokeClaude --command "`"$($dl.FullName)`" install > `"%USERPROFILE%\claude-install.txt`" 2>&1" 2>&1 | ForEach-Object { Write-Host "    claude install: $_" }
-        Get-Content (Join-Path $claudeHome "claude-install.txt") -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "      | $_" }
-    }
-    & $Exe box install --profile compatible --accept-weaker --box SmokeClaude2 --command "powershell -NoProfile -ExecutionPolicy Bypass -Command `"irm https://claude.ai/install.ps1 | iex`" > `"%USERPROFILE%\ps-install.txt`" 2>&1" 2>&1 | ForEach-Object { Write-Host "    claude ps: $_" }
-    $t2 = Get-Content (Join-Path $boxesDir "SmokeClaude2.toml") -Raw -ErrorAction SilentlyContinue
-    Write-Host $t2
-    if ("$t2" -match "path = '(.+?\\Home)\\") { Get-Content (Join-Path $Matches[1] "ps-install.txt") -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "      ps| $_" } }
-    else { Get-ChildItem (Join-Path $env:LOCALAPPDATA "..\LocalLow\Isolated") -Recurse -Filter ps-install.txt -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName | ForEach-Object { Write-Host "      ps| $_" } } }
-    Run-Sandboxed @("box", "delete", "SmokeClaude2") | Out-Null
-}
 Run-Sandboxed @("box", "delete", "SmokeClaude") | Out-Null
 
 # 21. No program started by the tests above was flagged as leaving its

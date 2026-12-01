@@ -443,6 +443,21 @@ fn build_env(
             set(k, v.clone(), &mut env);
         }
     }
+    // Started from PowerShell 7, PSModulePath lists its modules first, and
+    // Windows PowerShell in the sandbox then loads ones it can't use
+    // (Get-FileHash goes missing and installer scripts fail). Keep only the
+    // Windows PowerShell entries.
+    if let Some((_, (k, v))) = env.iter().find(|(k, _)| k.as_str() == "PSMODULEPATH") {
+        let kept: Vec<&str> = v
+            .split(';')
+            .filter(|e| {
+                let l = e.to_ascii_lowercase();
+                !e.is_empty() && !l.contains("\\powershell\\")
+            })
+            .collect();
+        let (k, v) = (k.clone(), kept.join(";"));
+        set(&k, v, &mut env);
+    }
     if let Some(h) = home {
         let home = h.to_string_lossy().to_string();
         set("USERPROFILE", home.clone(), &mut env);
