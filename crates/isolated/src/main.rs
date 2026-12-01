@@ -1331,6 +1331,17 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
     } else {
         target_s.to_ascii_lowercase()
     };
+    if [".msix", ".msixbundle", ".appx", ".appxbundle", ".appinstaller"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        return Err(
+            "This is a Windows app package (.msix). Windows installs these with a service that runs outside every \
+             sandbox, so it can't go into a container. Look for the app's .exe or .msi installer, or an npm, pip or \
+             PowerShell install command."
+                .into(),
+        );
+    }
     if lower.ends_with(".msi") {
         let packages = vec![target.clone()];
         return unpack_packages(&packages, &b, &policy, &folder, &before, dirs, out, "");
@@ -1466,7 +1477,15 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
         b.name,
         sandbox.id()
     ));
+    out.info(
+        "If Windows asks for administrator permission during this install, choose No: anything allowed there \
+         installs on your PC, outside the container.",
+    );
+    let escapes_log = dirs.data.join("escapes.log");
+    let log_len = || std::fs::metadata(&escapes_log).map(|m| m.len()).unwrap_or(0);
+    let escapes_before = log_len();
     let code = sandbox.wait()?;
+    let left = log_len() > escapes_before;
     let captured = catcher.finish();
     if !isolated_windows::boxes::in_use(dirs, &b.name) {
         isolated_windows::boxes::release_folders(&b);
@@ -1581,6 +1600,17 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
             b.name,
             kind.label()
         )
+    };
+    let msg = if left {
+        format!(
+            "Warning: the installer got Windows to run part of the install outside the container (an administrator \
+             prompt that was allowed, or Windows' App Installer). Whatever that part installed is on your PC, not in \
+             the container. If you don't want it there, uninstall it from Windows Settings > Apps. Details are in \
+             {}.\n\n{msg}",
+            escapes_log.display()
+        )
+    } else {
+        msg
     };
     finish_install(&b, added, &msg, out)
 }

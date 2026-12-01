@@ -713,6 +713,12 @@ Run-Sandboxed @("box", "delete", "SmokeKeepMe") | Out-Null
 $out = & $Exe box install --box SmokeWinget --command "winget install Git.Git" 2>&1 | Out-String
 Write-Host "winget command: exit $LASTEXITCODE, $($out.Trim())"
 Check "winget commands are refused with an explanation" ($LASTEXITCODE -ne 0 -and $out -match "claude.ai/install.ps1")
+$msix = Join-Path $env:TEMP "smoke-app.msix"
+Set-Content $msix "not a real package"
+$out = & $Exe box install --box SmokeMsix -- $msix 2>&1 | Out-String
+Check ".msix packages are refused with an explanation" ($LASTEXITCODE -ne 0 -and $out -match "outside every")
+Remove-Item $msix -ErrorAction SilentlyContinue
+Run-Sandboxed @("box", "delete", "SmokeMsix") | Out-Null
 Run-Sandboxed @("box", "delete", "SmokeWinget") | Out-Null
 & $Exe box install --profile compatible --accept-weaker --box SmokeNpm --command "npm install -g cowsay" 2>&1 | ForEach-Object { Write-Host "    npm: $_" }
 $t = Get-Content (Join-Path $boxesDir "SmokeNpm.toml") -Raw -ErrorAction SilentlyContinue
