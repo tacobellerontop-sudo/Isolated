@@ -443,6 +443,21 @@ fn build_env(
             set(k, v.clone(), &mut env);
         }
     }
+    // Started from PowerShell 7, PSModulePath lists its modules first, and
+    // Windows PowerShell in the sandbox then loads ones it can't use
+    // (Get-FileHash goes missing and installer scripts fail). Keep only the
+    // Windows PowerShell entries.
+    if let Some((_, (k, v))) = env.iter().find(|(k, _)| k.as_str() == "PSMODULEPATH") {
+        let kept: Vec<&str> = v
+            .split(';')
+            .filter(|e| {
+                let l = e.to_ascii_lowercase();
+                !e.is_empty() && !l.contains("\\powershell\\")
+            })
+            .collect();
+        let (k, v) = (k.clone(), kept.join(";"));
+        set(&k, v, &mut env);
+    }
     if let Some(h) = home {
         let home = h.to_string_lossy().to_string();
         set("USERPROFILE", home.clone(), &mut env);
@@ -470,6 +485,19 @@ fn build_env(
     if let Some(p) = temp {
         set("TEMP", p.to_string_lossy().into(), &mut env);
         set("TMP", p.to_string_lossy().into(), &mut env);
+    }
+    if let (Some(_), Some(h)) = (in_box, home) {
+        // Command-line tools installed into the box (npm's, pip's, and
+        // installers like Claude Code's that use ~\.local\bin) run by name
+        // from the box's command prompt.
+        let mut path: Vec<String> = [h.join(r".local\bin"), h.join(r"AppData\Roaming\npm")]
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if let Some((_, (_, old))) = env.iter().find(|(k, _)| k.as_str() == "PATH") {
+            path.push(old.clone());
+        }
+        set("Path", path.join(";"), &mut env);
     }
     if let Some(b) = in_box {
         // Like Sandboxie and App-V, give apps in a box their own copy of the
@@ -693,7 +721,10 @@ fn launch_as_sandbox_user(dirs: &Dirs, policy: &Policy, req: &LaunchRequest, box
     // The sandbox user can't read the signed-in user's folders, so an
     // installer from Downloads is copied into the box first.
     let mut target = req.target.clone();
-    if req.installer {
+    let in_windows = std::env::var_os("SystemRoot").is_some_and(|w| {
+        normalize_path_key(&target.to_string_lossy()).starts_with(&normalize_path_key(&w.to_string_lossy()))
+    });
+    if req.installer && !in_windows {
         let stage = base.join("Setup");
         let _ = std::fs::create_dir_all(&stage);
         if let Some(name) = target.file_name() {

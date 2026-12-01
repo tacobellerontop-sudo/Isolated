@@ -27,6 +27,9 @@ Usage:
                                         Run a program, shortcut or script in a sandbox
   isolated options <program>            Choose permissions in a dialog, then run
   isolated box install [options] [<box>] -- <installer> [args...]
+  isolated box install [options] [--box <box>] --command '<install command>'
+                                        Run an install command (npm, pip, a PowerShell
+                                        one-liner) in the box and keep what it installs
                                         Install an app into a box (a sandbox that keeps its files)
   isolated box run <box> <app> [args...]
                                         Start an app saved in a box (by name or path)
@@ -1215,8 +1218,12 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
     let mut box_name: Option<String> = None;
     let mut target: Option<PathBuf> = None;
     let mut args: Vec<String> = Vec::new();
+    let mut command: Option<String> = None;
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
+            Long("command") | Short('c') => {
+                command = Some(os_string(parser.value().map_err(|e| e.to_string())?)?);
+            }
             Long("profile") | Short('p') => profile = Some(os_string(parser.value().map_err(|e| e.to_string())?)?),
             Long("net") => net = true,
             Long("no-net") | Long("offline") => net = false,
@@ -1244,6 +1251,22 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
             }
             other => return Err(format!("{}. Try 'isolated --help'.", other.unexpected())),
         }
+    }
+    // An install command (npm, pip, ...) runs in the box's command prompt.
+    let command = command.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+    if let Some(c) = &command {
+        if let Some(why) = isolated_core::boxes::command_blocked(c) {
+            return Err(why.into());
+        }
+        if box_name.is_none() {
+            box_name = Some(isolated_core::boxes::name_from_command(c));
+        }
+        target = Some(
+            std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                .join(r"System32\cmd.exe"),
+        );
     }
     let target = target.ok_or("expected an installer, for example: isolated box install -- setup.exe")?;
     let target = std::path::absolute(&target).unwrap_or(target);
@@ -1302,7 +1325,12 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
 
     let folder = isolated_windows::boxes::folder(&policy, &b.name)?;
     let before = isolated_windows::boxes::snapshot(&folder);
-    let lower = target_s.to_ascii_lowercase();
+    // Command installs skip everything that looks at an installer file.
+    let lower = if command.is_some() {
+        String::new()
+    } else {
+        target_s.to_ascii_lowercase()
+    };
     if lower.ends_with(".msi") {
         let packages = vec![target.clone()];
         return unpack_packages(&packages, &b, &policy, &folder, &before, dirs, out, "");
@@ -1388,6 +1416,20 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
         pre = p;
         raw_tail = tail.join(" ");
     }
+    if let Some(c) = &command {
+        // pip installs for this user (into the box) instead of trying the
+        // PC-wide Python folder. /s keeps the command's own quotes.
+        // PowerShell one-liners (`irm https://... | iex`) run in PowerShell.
+        let c = if isolated_core::boxes::command_is_powershell(c) {
+            format!(
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"",
+                c.replace('"', "\\\"")
+            )
+        } else {
+            c.clone()
+        };
+        raw_tail = format!("/d /s /c \"set PIP_USER=1& {c}\"");
+    }
     let args_given = args.clone();
     pre.extend(args);
 
@@ -1417,7 +1459,10 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
     let sandbox = isolated_windows::launch(dirs, &policy, &req)?;
     out.info(&format!(
         "Installing {} into box {} (sandbox {}). Isolated waits until the installer and anything it started have closed.",
-        target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        command.clone().unwrap_or_else(|| target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()),
         b.name,
         sandbox.id()
     ));
@@ -1429,7 +1474,15 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
 
     let (shortcuts, exes) = isolated_windows::boxes::found_since(&folder, &before, alias.as_ref());
     drop(alias);
-    let found = isolated_core::boxes::choose_apps(&shortcuts, &exes);
+    let mut found = isolated_core::boxes::choose_apps(&shortcuts, &exes);
+    if command.is_some() {
+        // npm puts its commands next to each other as .cmd files, pip in a
+        // Scripts folder; those are the apps.
+        let scripts = isolated_windows::boxes::command_scripts(&folder, &before);
+        if !scripts.is_empty() {
+            found = scripts;
+        }
+    }
     // Re-read: the window may have changed the box while we waited.
     let mut b = AppBox::load(dirs, &b.name).unwrap_or(b);
     let names: Vec<String> = found.iter().map(|a| a.name.clone()).collect();
@@ -1471,9 +1524,14 @@ fn box_install(mut parser: lexopt::Parser, dirs: &Dirs, store: &ProfileStore, ou
                 .map(|a| a.into())
                 .collect();
             again.push(b.name.clone().into());
-            again.push("--".into());
-            again.push(target.clone().into_os_string());
-            again.extend(args_given.iter().map(|a| a.into()));
+            if let Some(c) = &command {
+                again.push("--command".into());
+                again.push(c.into());
+            } else {
+                again.push("--".into());
+                again.push(target.clone().into_os_string());
+                again.extend(args_given.iter().map(|a| a.into()));
+            }
             return box_install(lexopt::Parser::from_args(again), dirs, store, out);
         }
     }

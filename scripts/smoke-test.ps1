@@ -708,6 +708,25 @@ Check "cleanup removes temp files and installer copies" (-not (Test-Path "$keepB
 Check "cleanup keeps a container's own files" (Test-Path "$keepHome\Documents\save.txt")
 Run-Sandboxed @("box", "delete", "SmokeKeepMe") | Out-Null
 
+# 25. Installing from a command: npm and a PowerShell one-liner run in the
+#     box and their programs are kept; winget is refused with an explanation.
+$out = & $Exe box install --box SmokeWinget --command "winget install Git.Git" 2>&1 | Out-String
+Write-Host "winget command: exit $LASTEXITCODE, $($out.Trim())"
+Check "winget commands are refused with an explanation" ($LASTEXITCODE -ne 0 -and $out -match "claude.ai/install.ps1")
+Run-Sandboxed @("box", "delete", "SmokeWinget") | Out-Null
+& $Exe box install --profile compatible --accept-weaker --box SmokeNpm --command "npm install -g cowsay" 2>&1 | ForEach-Object { Write-Host "    npm: $_" }
+$t = Get-Content (Join-Path $boxesDir "SmokeNpm.toml") -Raw -ErrorAction SilentlyContinue
+Write-Host $t
+Check "an npm install command keeps its program in the container" ("$t" -match "cowsay\.cmd")
+Check "npm installed nothing on the PC" (-not (Test-Path (Join-Path $env:APPDATA "npm\cowsay.cmd")))
+Run-Sandboxed @("box", "delete", "SmokeNpm") | Out-Null
+& $Exe box install --profile compatible --accept-weaker --box SmokeClaude --command "irm https://claude.ai/install.ps1 | iex" 2>&1 | ForEach-Object { Write-Host "    claude: $_" }
+$t = Get-Content (Join-Path $boxesDir "SmokeClaude.toml") -Raw -ErrorAction SilentlyContinue
+Write-Host $t
+Check "Claude Code's PowerShell installer keeps claude.exe in the container" ("$t" -match "\.local\\bin\\claude\.exe")
+Check "the PowerShell installer installed nothing on the PC" (-not (Test-Path (Join-Path $env:USERPROFILE ".local\bin\claude.exe")))
+Run-Sandboxed @("box", "delete", "SmokeClaude") | Out-Null
+
 # 21. No program started by the tests above was flagged as leaving its
 #     sandbox (the warning is meant for approved administrator prompts).
 $escLog = Join-Path $env:LOCALAPPDATA "Isolated\escapes.log"

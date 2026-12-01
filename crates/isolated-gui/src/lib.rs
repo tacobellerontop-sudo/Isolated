@@ -130,6 +130,9 @@ impl Editor {
 /// The "Install an app" form.
 struct InstallForm {
     installer: String,
+    /// Install by running a command (npm, pip, ...) instead of a file.
+    from_command: bool,
+    command: String,
     /// Box to install into; a new box is created if no box has this name.
     box_name: String,
     /// Profile for a new box.
@@ -592,6 +595,8 @@ impl App {
         };
         self.install = Some(InstallForm {
             installer: installer.to_string(),
+            from_command: false,
+            command: String::new(),
             box_name,
             profile: if isolated_core::apps::installer_looks_web(
                 &Path::new(installer)
@@ -615,9 +620,19 @@ impl App {
     fn start_install(&mut self, ctx: &egui::Context) {
         let Some(f) = self.install.as_mut() else { return };
         let installer = f.installer.trim().trim_matches('"').to_string();
-        let box_name = f.box_name.trim().to_string();
+        let command = f.command.trim().to_string();
+        let mut box_name = f.box_name.trim().to_string();
+        if f.from_command && box_name.is_empty() && !command.is_empty() {
+            box_name = isolated_core::boxes::name_from_command(&command);
+        }
         let checked = isolated_core::boxes::check_name(&box_name).and_then(|_| {
-            if Path::new(&installer).is_file() {
+            if f.from_command {
+                match isolated_core::boxes::command_blocked(&command) {
+                    _ if command.is_empty() => Err("Type the install command.".to_string()),
+                    Some(why) => Err(why.to_string()),
+                    None => Ok(()),
+                }
+            } else if Path::new(&installer).is_file() {
                 Ok(())
             } else {
                 Err("Choose an installer (.exe or .msi) or a portable app (.zip).".to_string())
@@ -633,8 +648,18 @@ impl App {
             args.push(f.profile.clone());
         }
         args.push(if f.net { "--net" } else { "--no-net" }.into());
-        args.push("--".into());
-        args.push(installer.clone());
+        if f.from_command {
+            args.push("--command".into());
+            args.push(command.clone());
+        } else {
+            args.push("--".into());
+            args.push(installer.clone());
+        }
+        let what = if f.from_command {
+            command.clone()
+        } else {
+            file_name(Path::new(&installer))
+        };
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         match isolated_windows::spawn_self(&refs) {
             Ok(()) => {
@@ -642,8 +667,7 @@ impl App {
                 self.install = None;
                 self.set_status(
                     format!(
-                        "Installing {} into container '{box_name}'. A message appears when the installer has finished.",
-                        file_name(Path::new(&installer))
+                        "Installing {what} into container '{box_name}'. A message appears when the installer has finished."
                     ),
                     false,
                 );
@@ -1371,15 +1395,30 @@ impl App {
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Installer");
+                    ui.label("Install from");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut f.installer).desired_width(340.0));
-                        if ui.button("Browse...").clicked() {
-                            if let Some(p) = shell::pick_installer() {
-                                f.installer = p.to_string_lossy().into_owned();
-                            }
-                        }
+                        ui.radio_value(&mut f.from_command, false, "A file (.exe, .msi or .zip)");
+                        ui.radio_value(&mut f.from_command, true, "A command (npm, pip, ...)");
                     });
+                    ui.end_row();
+                    if f.from_command {
+                        ui.label("Command");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut f.command)
+                                .hint_text("npm install -g @anthropic-ai/claude-code")
+                                .desired_width(340.0),
+                        );
+                    } else {
+                        ui.label("Installer");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut f.installer).desired_width(340.0));
+                            if ui.button("Browse...").clicked() {
+                                if let Some(p) = shell::pick_installer() {
+                                    f.installer = p.to_string_lossy().into_owned();
+                                }
+                            }
+                        });
+                    }
                     ui.end_row();
                     ui.label("Container");
                     ui.horizontal(|ui| {
@@ -1410,7 +1449,12 @@ impl App {
             ui.checkbox(&mut f.net, "Allow internet while installing (many installers download files)");
             ui.label(weak(
                 ui,
-                "The installer runs without administrator rights and installs into the container only. Apps installed later in the same container can see each other.",
+                if f.from_command {
+                    "The command runs in the container's command prompt, without administrator rights. What it installs \
+                     stays in the container. winget and Microsoft Store installs can't work in a container."
+                } else {
+                    "The installer runs without administrator rights and installs into the container only. Apps installed later in the same container can see each other."
+                },
             ).small());
             if let Some(e) = &f.error {
                 ui.label(RichText::new(e).color(Color32::from_rgb(220, 80, 70)));

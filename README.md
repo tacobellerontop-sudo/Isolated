@@ -191,6 +191,15 @@ gives them their own `HOME` and AppData.
   Isolated warns you.
 - Games whose anti-cheat installs a kernel driver can't run in any sandbox.
 
+**Installing from a command.** Some tools install with a command instead of
+a file, such as `npm install -g @anthropic-ai/claude-code`, `pip install
+httpie` or `irm https://claude.ai/install.ps1 | iex` (Claude Code). In
+**Install an app**, choose **A command** and type it, or run `isolated box
+install --box "AI apps" --command "<command>"`. The command runs inside the
+container without administrator rights, and the programs it installs are added
+to the container. winget and Microsoft Store installs can't work in a
+container: a Windows service outside every sandbox does the actual install.
+
 **Hiding your files from "Works with more apps" containers.** Apps in these
 containers can't change your files, but Windows lets them read most of them
 (they can tell, for example, where Steam is installed). In **Settings**, turn
