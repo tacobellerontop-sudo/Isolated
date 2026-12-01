@@ -541,6 +541,50 @@ pub mod boxes {
             .collect()
     }
 
+    /// Commands that an install command (npm, pip) added to the box since
+    /// `before`: npm's `.cmd` launchers and the programs in pip's Scripts
+    /// folders.
+    pub fn command_scripts(folder: &Path, before: &BTreeSet<String>) -> Vec<isolated_core::boxes::BoxApp> {
+        let mut out = Vec::new();
+        let home = folder.join(r"Home\AppData\Roaming");
+        // ~\.local\bin: installers such as Claude Code's put their program there.
+        let mut dirs = vec![home.join("npm"), folder.join(r"Home\.local\bin")];
+        if let Ok(rd) = std::fs::read_dir(home.join("Python")) {
+            dirs.extend(rd.flatten().map(|e| e.path().join("Scripts")));
+        }
+        for d in dirs {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                let s = p.to_string_lossy().into_owned();
+                let ext = p
+                    .extension()
+                    .map(|x| x.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let npm = d.ends_with("npm");
+                if !(npm && ext == "cmd" || !npm && ext == "exe")
+                    || before.contains(&isolated_core::profile::normalize_path_key(&s))
+                {
+                    continue;
+                }
+                let name = p
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                // pip's own helpers.
+                if !npm && (name.starts_with("pip") || name.starts_with("normalizer") || name == "wheel") {
+                    continue;
+                }
+                out.push(isolated_core::boxes::BoxApp {
+                    name,
+                    path: s,
+                    args: Vec::new(),
+                });
+            }
+        }
+        out
+    }
+
     /// Shortcuts and programs that appeared in the box since `before`.
     /// Shortcuts pointing outside the box are ignored.
     pub fn found_since(

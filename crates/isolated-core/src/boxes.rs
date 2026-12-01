@@ -285,6 +285,127 @@ pub fn suggest_name(dirs: &Dirs, installer: &str) -> String {
         .unwrap()
 }
 
+/// Words of install commands that aren't the package's name.
+const COMMAND_WORDS: &[&str] = &[
+    "npm",
+    "npx",
+    "pnpm",
+    "yarn",
+    "bun",
+    "pip",
+    "pip3",
+    "pipx",
+    "py",
+    "python",
+    "python3",
+    "uv",
+    "tool",
+    "cargo",
+    "gem",
+    "go",
+    "dotnet",
+    "install",
+    "i",
+    "add",
+    "global",
+    "-m",
+    "powershell",
+    "pwsh",
+    "iex",
+];
+
+/// A container name for an install command: its package's name, such as
+/// `claude-code` for `npm install -g @anthropic-ai/claude-code`.
+pub fn name_from_command(command: &str) -> String {
+    // A script from a web site (`irm https://claude.ai/install.ps1 | iex`):
+    // the site's name.
+    if let Some(url) = command.split_whitespace().find(|t| t.contains("://")) {
+        let host = url
+            .split("://")
+            .nth(1)
+            .unwrap_or("")
+            .split(['/', ':'])
+            .next()
+            .unwrap_or("");
+        let host = host.trim_start_matches("www.");
+        if let Some(name) = host.split('.').next().filter(|n| !n.is_empty()) {
+            return name.to_string();
+        }
+    }
+    let package = command
+        .split_whitespace()
+        .rev()
+        .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
+        .find(|t| {
+            !t.is_empty()
+                && !t.starts_with('-')
+                && *t != "|"
+                && !COMMAND_WORDS.contains(&t.to_ascii_lowercase().as_str())
+        })
+        .unwrap_or("Command");
+    // Last path or URL part, without a scope, version or extension.
+    let last = package.rsplit(['/', '\\']).next().unwrap_or(package);
+    let last = last
+        .split(['@', '=', '<', '>', '~', '['])
+        .find(|p| !p.is_empty())
+        .unwrap_or(last);
+    let name: String = last
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+        .collect();
+    let name = name.trim_end_matches(".git").trim();
+    if name.is_empty() {
+        "Command".into()
+    } else {
+        name.to_string()
+    }
+}
+
+/// True for a PowerShell command rather than a command prompt one, such as
+/// `irm https://claude.ai/install.ps1 | iex`.
+pub fn command_is_powershell(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    let first = lower.split_whitespace().next().unwrap_or("");
+    if matches!(first, "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe") {
+        return false;
+    }
+    [
+        "irm ",
+        "iwr ",
+        "| iex",
+        "|iex",
+        "invoke-restmethod",
+        "invoke-webrequest",
+        "invoke-expression",
+        "$env:",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+}
+
+/// Why an install command can't work in a container, if it can't: it hands
+/// the install to a Windows service that runs outside every sandbox.
+pub fn command_blocked(command: &str) -> Option<&'static str> {
+    let first = command.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let first = first.trim_end_matches(".exe");
+    let lower = command.to_ascii_lowercase();
+    if first == "winget" || lower.contains("add-appxpackage") || lower.contains("ms-windows-store:") {
+        Some(
+            "winget and Microsoft Store installs are done by a Windows service that runs outside every sandbox, \
+             so they can't install into a container. Most apps also have another way to install: their own \
+             installer (.exe or .msi), npm, pip, or a PowerShell command. For example, Claude Code installs with: \
+             irm https://claude.ai/install.ps1 | iex",
+        )
+    } else if first == "msiexec" || first == "choco" || (first == "scoop" && lower.contains("--global")) {
+        Some(
+            "This command installs for the whole PC, which needs administrator rights a container can't give. \
+             Install the .msi or .exe file directly instead.",
+        )
+    } else {
+        None
+    }
+}
+
 /// Strips installer words and version numbers from a file name.
 pub fn name_from_installer(installer: &str) -> String {
     let stem = Path::new(&installer.replace('\\', "/"))
@@ -601,6 +722,33 @@ fn copy_any(src: &Path, dest: &Path) -> std::io::Result<()> {
         Ok(())
     } else {
         fs::copy(src, dest).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test]
+    fn names_from_commands() {
+        assert_eq!(
+            name_from_command("npm install -g @anthropic-ai/claude-code"),
+            "claude-code"
+        );
+        assert_eq!(name_from_command("pip install --user httpie==3.2"), "httpie");
+        assert_eq!(name_from_command("npm i -g typescript@5"), "typescript");
+        assert_eq!(name_from_command("pipx install black"), "black");
+        assert_eq!(name_from_command("npm install"), "Command");
+        assert_eq!(name_from_command("irm https://claude.ai/install.ps1 | iex"), "claude");
+    }
+
+    #[test]
+    fn blocked_commands() {
+        assert!(command_blocked("winget install Git.Git").is_some());
+        assert!(command_blocked("msiexec /i x.msi").is_some());
+        assert!(command_blocked("npm install -g typescript").is_none());
+        assert!(command_is_powershell("irm https://claude.ai/install.ps1 | iex"));
+        assert!(!command_is_powershell("npm install -g typescript"));
     }
 }
 
