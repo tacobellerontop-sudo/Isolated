@@ -725,6 +725,16 @@ $t = Get-Content (Join-Path $boxesDir "SmokeClaude.toml") -Raw -ErrorAction Sile
 Write-Host $t
 if ("$t" -match "claude\.exe") { Write-Host "PASS  Claude Code's PowerShell installer works in a container" } else { Write-Host "INFO  Claude Code's PowerShell installer: no claude.exe kept" }
 Check "the PowerShell installer installed nothing on the PC" (-not (Test-Path (Join-Path $env:USERPROFILE ".local\bin\claude.exe")))
+if ("$t" -match "path = '(.+?\\Home)\\") {
+    $claudeHome = $Matches[1]
+    Write-Host "    claude home files:"
+    Get-ChildItem $claudeHome -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer -and $_.FullName -notmatch "\\AppData\\" } | ForEach-Object { Write-Host "      $($_.FullName.Substring($claudeHome.Length)) $($_.Length)" }
+    $dl = Get-ChildItem (Join-Path $claudeHome ".claude\downloads") -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($dl) {
+        & $Exe box install --box SmokeClaude --command "`"$($dl.FullName)`" install > `"%USERPROFILE%\claude-install.txt`" 2>&1" 2>&1 | ForEach-Object { Write-Host "    claude install: $_" }
+        Get-Content (Join-Path $claudeHome "claude-install.txt") -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "      | $_" }
+    }
+}
 Run-Sandboxed @("box", "delete", "SmokeClaude") | Out-Null
 
 # 21. No program started by the tests above was flagged as leaving its
