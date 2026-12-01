@@ -734,6 +734,8 @@ if ("$t" -match "path = '(.+?\\Home)\\") {
         & $Exe box install --box SmokeClaude --command "`"$($dl.FullName)`" install > `"%USERPROFILE%\claude-install.txt`" 2>&1" 2>&1 | ForEach-Object { Write-Host "    claude install: $_" }
         Get-Content (Join-Path $claudeHome "claude-install.txt") -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "      | $_" }
     }
+    & $Exe box install --box SmokeClaude --command "irm https://claude.ai/install.ps1 | iex *> `$env:USERPROFILE\ps-install.txt" 2>&1 | ForEach-Object { Write-Host "    claude ps: $_" }
+    Get-Content (Join-Path $claudeHome "ps-install.txt") -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "      ps| $_" }
 }
 Run-Sandboxed @("box", "delete", "SmokeClaude") | Out-Null
 
