@@ -1456,6 +1456,14 @@ impl App {
                     "The installer runs without administrator rights and installs into the container only. Apps installed later in the same container can see each other."
                 },
             ).small());
+            ui.label(
+                RichText::new(
+                    "If Windows asks for administrator permission during the install, choose No. Anything you allow \
+                     there installs on your PC, outside the container.",
+                )
+                .color(Color32::from_rgb(200, 140, 40))
+                .small(),
+            );
             if let Some(e) = &f.error {
                 ui.label(RichText::new(e).color(Color32::from_rgb(220, 80, 70)));
             }

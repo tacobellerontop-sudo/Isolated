@@ -24,6 +24,9 @@ use windows::Win32::System::JobObjects::{
 /// Helpers Windows starts for any program; never worth a warning.
 const IGNORE: &[&str] = &["conhost.exe", "werfault.exe", "werfaultsecure.exe", "wermgr.exe"];
 
+/// Windows' installers for app packages, started outside every sandbox.
+const PACKAGE_INSTALLERS: &[&str] = &["AppInstaller.exe"];
+
 /// How long a sandboxed process id is remembered after it exits, so a
 /// program started just before its parent quit is still caught, while a
 /// reused id soon stops counting.
@@ -117,10 +120,14 @@ fn run(job: HANDLE, label: &str, log: &std::path::Path, stop: &AtomicBool) {
         }
         seen.retain(|pid, t| inside.contains(pid) || now.duration_since(*t) < REMEMBER);
         for (pid, parent, name) in processes() {
+            // Windows' App Installer (for .msix packages) is started by a
+            // Windows service, not by the program that asked for it, and
+            // installs on the PC for the user.
+            let package_installer = PACKAGE_INSTALLERS.iter().any(|i| name.eq_ignore_ascii_case(i));
             if inside.contains(&pid)
                 || before.contains(&pid)
                 || warned.contains(&pid)
-                || !seen.contains_key(&parent)
+                || (!seen.contains_key(&parent) && !package_installer)
                 || IGNORE.iter().any(|i| name.eq_ignore_ascii_case(i))
             {
                 continue;
@@ -139,12 +146,21 @@ fn run(job: HANDLE, label: &str, log: &std::path::Path, stop: &AtomicBool) {
             if level.is_some_and(|l| l < MEDIUM_INTEGRITY) {
                 continue;
             }
-            let text = format!(
+            let text = if package_installer {
+                format!(
+                    "While {label} was running in a sandbox, Windows' App Installer started.\n\n\
+                     App Installer installs app packages (.msix) on your PC, outside every sandbox. If {label} \
+                     asked for it, what it installs is not isolated. If you don't want that, close App Installer \
+                     without installing."
+                )
+            } else {
+                format!(
                 "{label} (in a sandbox) got {name} started outside the sandbox, most likely through an administrator prompt.\n\n\
                  {name} is not isolated: it can see and change your PC, with administrator rights if you approved them. \
                  If you didn't expect this, close it.\n\nTo avoid this, answer No to administrator prompts that come from \
                  sandboxed apps."
-            );
+                )
+            };
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
                 use std::io::Write;
                 let _ = writeln!(
